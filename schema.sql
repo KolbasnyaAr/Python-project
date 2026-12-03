@@ -12,6 +12,7 @@ CREATE TABLE workouts (
     user_id BIGINT NOT NULL,
     date DATE DEFAULT CURRENT_DATE NOT NULL,
     comment TEXT,
+    rpe INTEGER CHECK (rpe BETWEEN 1 AND 10),
     FOREIGN KEY (user_id) REFERENCES users (telegram_id)
 );
 

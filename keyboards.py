@@ -124,6 +124,11 @@ back_to_history_keyboard = InlineKeyboardMarkup(
 def statistics_keyboard(exercises: list):
     builder = InlineKeyboardBuilder()
 
+    builder.button(
+        text="📊 Общая статистика",
+        callback_data="overall_statistics"
+    )
+
     for number, exercise in enumerate(exercises):
         builder.button(
             text=exercise['exercise_name'],

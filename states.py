@@ -14,3 +14,4 @@ class WorkoutStates(StatesGroup):
     weight = State()
     reps = State()
     next_action = State()
+    rpe = State()

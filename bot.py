@@ -17,6 +17,7 @@ from keyboards import main_menu, profile_keyboard, exercise_type_keyboard, worko
 from metrics import calculate_volume, calculate_1rm, calculate_progress
 from charts import create_weight_chart, create_volume_chart
 from exceptions import InsufficientTrainingDataError
+from analytics import calculate_overall_statistics
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(
@@ -279,19 +280,55 @@ async def add_exercise_handler(callback: CallbackQuery, state: FSMContext):
     await callback.message.answer("Введите название упражнения:")
     await callback.answer()
 
+
 @dp.callback_query(WorkoutStates.next_action, F.data == "finish_workout")
 async def finish_workout_handler(callback: CallbackQuery, state: FSMContext):
-    data = await state.get_data()
 
-    await save_workout(callback.from_user.id, data["sets"])
-    await state.clear()
+    await state.set_state(WorkoutStates.rpe)
 
     await callback.message.answer(
-        "✅ Тренировка успешно сохранена!",
-        reply_markup=main_menu
+        "Оцените тяжесть тренировки по шкале от 1 до 10:\n\n"
+        "1–3 — лёгкая\n"
+        "4–6 — умеренная\n"
+        "7–8 — тяжёлая\n"
+        "9–10 — близкая к максимальной\n\n"
+        "Введите целое число от 1 до 10."
     )
 
     await callback.answer()
+
+
+
+@dp.message(WorkoutStates.rpe)
+async def process_rpe(message: Message, state: FSMContext):
+
+    try:
+        rpe = int(message.text or "")
+
+        if not 1 <= rpe <= 10:
+            raise ValueError
+
+    except ValueError:
+        await message.answer(
+            "Введите целое число от 1 до 10."
+        )
+        return
+
+    data = await state.get_data()
+
+    await save_workout(
+        telegram_id=message.from_user.id,
+        sets=data["sets"],
+        rpe=rpe
+    )
+
+    await state.clear()
+
+    await message.answer(
+        "✅ Тренировка успешно сохранена!\n\n"
+        f"Субъективная оценка тяжести: {rpe}/10",
+        reply_markup=main_menu
+    )
 
 
 async def prepare_history_page(telegram_id: int, page: int = 1):
@@ -379,6 +416,10 @@ async def workout_details_handler(callback: CallbackQuery):
 
     date = details[0]["date"].strftime("%d.%m.%Y")
 
+    rpe = details[0]["rpe"]
+
+    rpe_text = f"{rpe}/10" if rpe is not None else "Не указана"
+
     text = f"📋 Тренировка от {date}\n\n"
 
     total_volume = 0
@@ -404,7 +445,8 @@ async def workout_details_handler(callback: CallbackQuery):
         f"📊 Общий объём: {total_volume} кг\n"
         f"Количество упражнений: {len(exercises)}\n"
         f"Количество подходов: {len(details)}\n"
-        f"Количество повторений: {total_reps}"
+        f"Количество повторений: {total_reps}\n"
+        f"Субъективная тяжесть: {rpe_text}"
     )
 
     await callback.message.edit_text(
@@ -529,6 +571,47 @@ async def exercise_statistics_handler(callback: CallbackQuery, state: FSMContext
     await callback.answer()
 
 
+
+@dp.callback_query(StateFilter(None), F.data == "overall_statistics")
+async def overall_statistics_handler(callback: CallbackQuery):
+
+    history = await get_workout_history(
+        telegram_id=callback.from_user.id
+    )
+
+    try:
+        statistics = calculate_overall_statistics(history)
+
+    except InsufficientTrainingDataError as error:
+        await callback.message.answer(str(error))
+        await callback.answer()
+        return
+
+    average_rpe = statistics["average_rpe"]
+
+    rpe_text = (
+        f"{average_rpe:.2f}/10"
+        if average_rpe is not None
+        else "Нет данных"
+    )
+
+    text = (
+        "📊 Общая статистика тренировок\n"
+        "За весь период\n\n"
+        f"Количество тренировок: {statistics['total_workouts']}\n"
+        f"Тренировочных дней: {statistics['training_days']}\n"
+        f"Уникальных упражнений: {statistics['unique_exercises']}\n"
+        f"Количество подходов: {statistics['total_sets']}\n"
+        f"Количество повторений: {statistics['total_reps']}\n"
+        f"Общий объём: {statistics['total_volume']:.2f} кг\n"
+        f"\nСредняя тяжесть тренировок: {rpe_text}"
+        f"\nТренировок с оценкой: {statistics['rated_workouts']}"
+    )
+
+    await callback.message.answer(text)
+    await callback.answer()
+
+
 @dp.callback_query(StateFilter(None), F.data == "get_ai_recommendations")
 async def ai_recommendation_handler(callback: CallbackQuery, state: FSMContext):
 
@@ -622,6 +705,7 @@ async def ai_consent_handler(callback: CallbackQuery, state: FSMContext):
     )
 
     await callback.answer()
+
     user = await get_user(
         telegram_id=callback.from_user.id
     )
@@ -654,6 +738,15 @@ async def ai_consent_handler(callback: CallbackQuery, state: FSMContext):
             statistics=statistics,
             progress_percent=change
         )
+
+        history = await get_workout_history(
+            callback.from_user.id
+        )
+
+        overall_statistics = calculate_overall_statistics(history)
+
+        training_statistics["average_rpe"] = overall_statistics["average_rpe"]
+        training_statistics["rated_workouts"] = overall_statistics["rated_workouts"]
 
     except InsufficientTrainingDataError as error:
         await callback.message.edit_text(str(error))

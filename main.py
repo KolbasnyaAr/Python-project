@@ -2,9 +2,9 @@ from metrics import calculate_volume, calculate_1rm
 
 try:
     # Ввод веса
-    weight = input("Введите вес штанги (кг): ")
-    weight = weight.replace(",", ".")
-    weight = float(weight)
+    weight_input = input("Введите вес штанги (кг): ")
+    weight_input = weight_input.replace(",", ".")
+    weight = float(weight_input)
     if not 0 <= weight <= 500:
         raise ValueError("Вес должен быть от 0 до 500 кг")
     

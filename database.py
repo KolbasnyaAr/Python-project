@@ -73,18 +73,24 @@ async def update_user(
     finally:
         await connection.close()
 
-async def save_workout(telegram_id: int, sets: list):
+async def save_workout(
+    telegram_id: int,
+    sets: list,
+    rpe: int | None = None
+):
     connection = await connect_db()
 
     try:
         async with connection.transaction():
+
             workout_id = await connection.fetchval(
                 """
-                INSERT INTO workouts (user_id)
-                VALUES ($1)
+                INSERT INTO workouts (user_id, rpe)
+                VALUES ($1, $2)
                 RETURNING id;
                 """,
-                telegram_id
+                telegram_id,
+                rpe
             )
 
             for workout_set in sets:
@@ -119,6 +125,7 @@ async def get_workout_history(telegram_id: int):
             SELECT
                 workouts.id,
                 workouts.date,
+                workouts.rpe,
                 workout_sets.exercise_name,
                 workout_sets.exercise_type,
                 workout_sets.weight_kg,
@@ -193,6 +200,7 @@ async def get_workout_details(telegram_id: int, workout_id: int):
             """
             SELECT
                 workouts.date,
+                workouts.rpe,
                 workout_sets.exercise_name,
                 workout_sets.exercise_type,
                 workout_sets.weight_kg,
