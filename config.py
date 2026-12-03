@@ -12,3 +12,5 @@ DB_PASSWORD = os.getenv("DB_PASSWORD")
 
 if not BOT_TOKEN:
     raise ValueError("Токен Telegram-бота не найден")
+
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")

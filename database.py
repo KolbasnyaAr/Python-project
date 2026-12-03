@@ -139,6 +139,163 @@ async def get_workout_history(telegram_id: int):
     finally:
         await connection.close()
 
+async def get_workouts_page(telegram_id: int, page: int = 1, limit: int = 5):
+
+    connection = await connect_db()
+
+    try:
+        offset = (page - 1) * limit
+        workouts = await connection.fetch(
+            """
+            SELECT
+                workouts.id,
+                workouts.date
+            FROM workouts
+            WHERE workouts.user_id = $1
+            ORDER BY workouts.date DESC,
+                     workouts.id DESC
+            LIMIT $2 OFFSET $3;
+            """,
+            telegram_id,
+            limit,
+            offset
+        )
+
+        return workouts
+
+    finally:
+        await connection.close()
+
+
+async def count_workouts(telegram_id: int):
+    connection = await connect_db()
+
+    try:
+        count = await connection.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM workouts
+            WHERE workouts.user_id = $1;
+            """,
+            telegram_id
+        )
+        return count
+
+    finally:
+        await connection.close()
+
+
+async def get_workout_details(telegram_id: int, workout_id: int):
+    connection = await connect_db()
+
+    try:
+        details = await connection.fetch(
+            """
+            SELECT
+                workouts.date,
+                workout_sets.exercise_name,
+                workout_sets.exercise_type,
+                workout_sets.weight_kg,
+                workout_sets.reps
+            FROM workouts
+            JOIN workout_sets
+                ON workouts.id = workout_sets.workout_id
+            WHERE workouts.user_id = $1
+                AND workouts.id = $2
+            ORDER BY workout_sets.id ASC;
+            """,
+            telegram_id,
+            workout_id
+        )
+
+        return details
+
+    finally:
+        await connection.close()
+
+
+async def get_user_exercises(telegram_id: int):
+    connection = await connect_db()
+
+    try:
+        exercises = await connection.fetch(
+            """
+            SELECT DISTINCT workout_sets.exercise_name
+            FROM workout_sets
+            JOIN workouts
+                ON workouts.id = workout_sets.workout_id
+            WHERE workouts.user_id = $1
+            ORDER BY workout_sets.exercise_name;
+            """,
+            telegram_id
+        )
+
+        return exercises
+
+    finally:
+        await connection.close()
+
+
+async def get_exercise_statistics(telegram_id: int, exercise_name: str):
+    connection = await connect_db()
+
+    try:
+        statistics = await connection.fetchrow(
+            """
+            SELECT
+                MAX(weight_kg) AS max_weight,
+                MAX(
+                    CASE
+                        WHEN reps = 1 THEN weight_kg
+                        ELSE weight_kg * (1 + reps / 30.0)
+                    END
+                ) AS max_1rm,
+                COUNT(*) AS total_sets,
+                SUM(reps) AS total_reps,
+                SUM(weight_kg * reps) AS total_volume
+            FROM workout_sets
+            JOIN workouts
+                ON workouts.id = workout_sets.workout_id
+            WHERE workouts.user_id = $1
+                AND workout_sets.exercise_name = $2;
+            """,
+            telegram_id,
+            exercise_name
+        )
+
+        return statistics
+
+    finally:
+        await connection.close()
+
+
+async def get_exercise_progress(telegram_id: int, exercise_name: str):
+    connection = await connect_db()
+
+    try:
+        progress = await connection.fetch(
+            """
+            SELECT
+                workouts.date,
+                MAX(weight_kg) AS max_weight,
+                SUM(weight_kg * reps) AS total_volume
+            FROM workout_sets
+            JOIN workouts
+                ON workouts.id = workout_sets.workout_id
+            WHERE workouts.user_id = $1
+                AND workout_sets.exercise_name = $2
+            GROUP BY workouts.date
+            ORDER BY workouts.date ASC;
+            """,
+            telegram_id,
+            exercise_name
+        )
+
+        return progress
+
+    finally:
+        await connection.close()
+
 
 async def test_connection():
     connection = await connect_db()

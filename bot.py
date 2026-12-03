@@ -1,17 +1,27 @@
 import asyncio
+import math
 from aiogram import Bot, Dispatcher, F
-from aiogram.types import Message, CallbackQuery, ReplyKeyboardRemove
+from aiogram.types import Message, CallbackQuery, ReplyKeyboardRemove, BufferedInputFile
 from aiogram.fsm.context import FSMContext
 from aiogram.filters import CommandStart, Command, StateFilter
+from aiogram.fsm.storage.memory import SimpleEventIsolation
+from ai_service import (
+    prepare_training_statistics,
+    build_training_prompt,
+    ask_ai
+)
 from config import BOT_TOKEN
-from database import add_user, get_user, update_user, save_workout, get_workout_history
+from database import add_user, get_user, update_user, save_workout, get_workout_history, get_workouts_page, count_workouts, get_workout_details, get_user_exercises, get_exercise_statistics, get_exercise_progress
 from states import ProfileStates, WorkoutStates
-from keyboards import main_menu, profile_keyboard, exercise_type_keyboard, workout_action_keyboard
-from metrics import calculate_volume, calculate_1rm
-
+from keyboards import main_menu, profile_keyboard, exercise_type_keyboard, workout_action_keyboard, history_keyboard, back_to_history_keyboard, statistics_keyboard, ai_recommendation_keyboard, ai_consent_keyboard
+from metrics import calculate_volume, calculate_1rm, calculate_progress
+from charts import create_weight_chart, create_volume_chart
+from exceptions import InsufficientTrainingDataError
 
 bot = Bot(token=BOT_TOKEN)
-dp = Dispatcher()
+dp = Dispatcher(
+    events_isolation=SimpleEventIsolation()
+)
 
 
 # Старт
@@ -284,45 +294,383 @@ async def finish_workout_handler(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
+async def prepare_history_page(telegram_id: int, page: int = 1):
+    limit = 5
+    total = await count_workouts(telegram_id)
+
+    if total == 0:
+        return "У вас пока нет тренировок.", None
+
+    total_pages = math.ceil(total / limit)
+
+    page = max(1, min(page, total_pages))
+
+    workouts = await get_workouts_page(
+        telegram_id, page, limit
+    )
+
+    text = (
+        f"📋 История тренировок\n\n"
+        f"Всего тренировок: {total}\n"
+        f"Страница {page} из {total_pages}\n\n"
+        f"Выберите тренировку для просмотра:"
+    )
+
+    keyboard = history_keyboard(workouts, page, total_pages)
+
+    return text, keyboard
+
+
 @dp.message(StateFilter(None), F.text == "📋 История тренировок")
 async def history_handler(message: Message):
-    history = await get_workout_history(message.from_user.id)
 
-    if not history:
-        await message.answer("У вас пока нет тренировок.")
+    text, keyboard = await prepare_history_page(
+        telegram_id=message.from_user.id,
+        page=1
+    )
+
+    await message.answer(
+        text,
+        reply_markup=keyboard
+    )
+
+
+@dp.callback_query(StateFilter(None), F.data.startswith("history_"))
+async def history_page_handler(callback: CallbackQuery):
+
+    page = int(callback.data.split("_")[1])
+
+    text, keyboard = await prepare_history_page(
+        telegram_id=callback.from_user.id,
+        page=page
+    )
+
+    await callback.message.edit_text(
+        text,
+        reply_markup=keyboard
+    )
+
+    await callback.answer()
+
+
+@dp.callback_query(StateFilter(None), F.data.startswith("workout_"))
+async def workout_details_handler(callback: CallbackQuery):
+
+    workout_id = int(callback.data.split("_")[1])
+
+    details = await get_workout_details(
+        telegram_id=callback.from_user.id,
+        workout_id=workout_id
+    )
+
+    if not details:
+        await callback.answer("Тренировка не найдена")
         return
 
-    workouts = {}
+    exercises = {}
 
-    for row in history:
-        workout_id = row["id"]
+    for row in details:
+        name = row["exercise_name"]
 
-        if workout_id not in workouts:
-            workouts[workout_id] = []
+        if name not in exercises:
+            exercises[name] = []
 
-        workouts[workout_id].append(row)
+        exercises[name].append(row)
 
-    text = "📋 История тренировок\n"
+    date = details[0]["date"].strftime("%d.%m.%Y")
 
-    for workout_id, sets in workouts.items():
-        date = sets[0]["date"]
+    text = f"📋 Тренировка от {date}\n\n"
 
-        text += f"📅 {date}\n"
-        total_volume = 0
+    total_volume = 0
+    total_reps = 0
 
-        for workout_set in sets:
-            name = workout_set["exercise_name"]
+    for name, sets in exercises.items():
+
+        text += f"🏋️ {name}\n"
+
+        for number, workout_set in enumerate(sets, start=1):
+
             weight = workout_set["weight_kg"]
             reps = workout_set["reps"]
 
-            volume = weight * reps
-            total_volume += volume
+            total_volume += weight * reps
+            total_reps += reps
 
-            text += f"🏋️ {name}: {weight} кг × {reps}\n"
+            text += f"Подход {number}: {weight} кг × {reps}\n"
 
-        text += f"Общий объём: {total_volume} кг\n"
+        text += "\n"
 
-    await message.answer(text)
+    text += (
+        f"📊 Общий объём: {total_volume} кг\n"
+        f"Количество упражнений: {len(exercises)}\n"
+        f"Количество подходов: {len(details)}\n"
+        f"Количество повторений: {total_reps}"
+    )
+
+    await callback.message.edit_text(
+    text,
+    reply_markup=back_to_history_keyboard)
+    await callback.answer()
+
+
+@dp.message(StateFilter(None), F.text == "📊 Статистика")
+async def statistics_handler(message: Message, state: FSMContext):
+
+    exercises = await get_user_exercises(telegram_id=message.from_user.id)
+
+    if not exercises:
+        await message.answer("Вы пока не записали ни одного упражнения.")
+        return
+
+    exercise_names = []
+
+    for exercise in exercises:
+        exercise_names.append(exercise["exercise_name"])
+
+    await state.update_data(exercise_names=exercise_names)
+
+    await message.answer(
+        "📊 Статистика тренировок\n\n"
+        "Выберите упражнение:",
+        reply_markup=statistics_keyboard(exercises)
+    )
+
+
+@dp.callback_query(StateFilter(None), F.data.startswith("stats_"))
+async def exercise_statistics_handler(callback: CallbackQuery, state: FSMContext):
+
+    index = int(callback.data.split("_")[1])
+
+    data = await state.get_data()
+    exercise_names = data.get("exercise_names", [])
+
+    if not 0 <= index < len(exercise_names):
+        await callback.answer("Откройте статистику заново")
+        return
+
+    exercise_name = exercise_names[index]
+
+    statistics = await get_exercise_statistics(
+        telegram_id=callback.from_user.id,
+        exercise_name=exercise_name
+    )
+
+    if not statistics or statistics["total_sets"] == 0:
+        await callback.answer("Нет данных об упражнении")
+        return
+
+    progress = await get_exercise_progress(
+        telegram_id=callback.from_user.id,
+        exercise_name=exercise_name
+    )
+
+    progress_text = "Недостаточно данных"
+
+    if len(progress) >= 2:
+        first_weight = float(progress[0]["max_weight"])
+        last_weight = float(progress[-1]["max_weight"])
+
+        change = calculate_progress(last_weight, first_weight)
+
+        if change is not None:
+            progress_text = f"{change:+.2f}%"
+        else:
+            progress_text = "Начальный вес равен 0 кг"
+
+    text = (
+        f"📊 Статистика: {exercise_name}\n\n"
+        f"🏋️ Максимальный вес: {statistics['max_weight']:.2f} кг\n"
+        f"🏆 Расчётный 1ПМ: {statistics['max_1rm']:.2f} кг\n"
+        f"Количество подходов: {statistics['total_sets']}\n"
+        f"Количество повторений: {statistics['total_reps']}\n"
+        f"Общий объём: {statistics['total_volume']:.2f} кг\n"
+        f"📈 Прогресс рабочего веса: {progress_text}"
+    )
+
+    statistics_message = await callback.message.answer(
+        text,
+        reply_markup=ai_recommendation_keyboard
+    )
+
+    await state.update_data(
+        selected_exercise=exercise_name,
+        statistics_message_id=statistics_message.message_id
+    )
+
+    if len(progress) >= 2:
+        chart = create_weight_chart(progress, exercise_name)
+
+        photo = BufferedInputFile(
+            chart.getvalue(),
+            filename="weight_progress.png"
+        )
+
+        await callback.message.answer_photo(
+            photo=photo,
+            caption="📈 Динамика максимального рабочего веса"
+        )
+
+        chart.close()
+
+        volume_chart = create_volume_chart(progress, exercise_name)
+
+        volume_photo = BufferedInputFile(
+            volume_chart.getvalue(),
+            filename="volume_progress.png"
+        )
+
+        await callback.message.answer_photo(
+            photo=volume_photo,
+            caption="📊 Динамика тренировочного объёма"
+        )
+
+        volume_chart.close()
+
+    await callback.answer()
+
+
+@dp.callback_query(StateFilter(None), F.data == "get_ai_recommendations")
+async def ai_recommendation_handler(callback: CallbackQuery, state: FSMContext):
+
+    data = await state.get_data()
+    exercise_name = data.get("selected_exercise")
+
+    statistics_message_id = data.get("statistics_message_id")
+
+    if callback.message.message_id != statistics_message_id:
+        await callback.answer(
+            "Эта статистика устарела. Откройте её заново.",
+            show_alert=True
+        )
+        return
+
+    if not exercise_name:
+        await callback.answer("Откройте статистику заново")
+        return
+
+    consent_message = await callback.message.answer(
+        f"🤖 Рекомендации ИИ: {exercise_name}\n\n"
+        "Для получения рекомендаций необходимо передать "
+        "цель тренировок и статистику упражнения "
+        "внешнему ИИ-сервису OpenRouter и поставщику модели.\n\n"
+        "Имя и Telegram ID передаваться не будут.\n\n"
+        "Вы согласны на передачу данных?",
+        reply_markup=ai_consent_keyboard 
+    )
+
+    await state.update_data(
+        pending_ai_exercise=exercise_name,
+        ai_consent_message_id=consent_message.message_id
+    )
+
+    await callback.answer()
+
+
+@dp.callback_query(StateFilter(None), F.data == "ai_consent_no")
+async def ai_cancel_handler(callback: CallbackQuery, state: FSMContext):
+
+    data = await state.get_data()
+
+    consent_message_id = data.get("ai_consent_message_id")
+
+    if callback.message.message_id != consent_message_id:
+        await callback.answer(
+            "Запрос уже неактуален.",
+            show_alert=True
+        )
+        return
+
+    await state.update_data(
+        pending_ai_exercise=None,
+        ai_consent_message_id=None
+    )
+
+    await callback.message.edit_text(
+        "❌ Запрос отменён.\n"
+        "Ваши данные не были переданы ИИ-сервису.",
+        reply_markup=None
+    )
+
+    await callback.answer()
+
+
+
+@dp.callback_query(StateFilter(None), F.data == "ai_consent_yes")
+async def ai_consent_handler(callback: CallbackQuery, state: FSMContext):
+
+    data = await state.get_data()
+
+    exercise_name = data.get("pending_ai_exercise")
+    consent_message_id = data.get("ai_consent_message_id")
+
+    if not exercise_name or callback.message.message_id != consent_message_id:
+        await callback.answer(
+            "Запрос устарел. Получите рекомендации заново.",
+            show_alert=True
+        )
+        return
+
+    await state.update_data(
+        pending_ai_exercise=None,
+        ai_consent_message_id=None
+    )
+
+    await callback.message.edit_text(
+        f"🤖 Анализ упражнения: {exercise_name}\n\n"
+        "Формируем рекомендации...",
+        reply_markup=None
+    )
+
+    await callback.answer()
+    user = await get_user(
+        telegram_id=callback.from_user.id
+    )
+
+    statistics = await get_exercise_statistics(
+        telegram_id=callback.from_user.id,
+        exercise_name=exercise_name
+    )
+
+    progress = await get_exercise_progress(
+        telegram_id=callback.from_user.id,
+        exercise_name=exercise_name
+    )
+
+    profile = {
+        "goal": user["goal"] if user else None
+    }
+
+    change = None
+
+    if len(progress) >= 2:
+        first_weight = float(progress[0]["max_weight"])
+        last_weight = float(progress[-1]["max_weight"])
+
+        change = calculate_progress(last_weight, first_weight)
+
+    try:
+        training_statistics = prepare_training_statistics(
+            exercise_name=exercise_name,
+            statistics=statistics,
+            progress_percent=change
+        )
+
+    except InsufficientTrainingDataError as error:
+        await callback.message.edit_text(str(error))
+        return
+
+    prompt = build_training_prompt(
+        profile=profile,
+        statistics=training_statistics
+    )
+
+    answer = await ask_ai(prompt)
+
+    await callback.message.edit_text(
+        f"🤖 Рекомендации ИИ: {exercise_name}\n\n"
+        f"{answer}\n\n"
+        "Рекомендации носят информационный характер."
+    )
 
 async def main():
     await dp.start_polling(bot)
