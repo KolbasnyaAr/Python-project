@@ -84,6 +84,7 @@ async def profile_handler(message: Message) -> None:
     )
 
 #Ввести возраст, редактирование профиля
+@dp.callback_query(StateFilter(None), F.data == "edit_profile")
 async def edit_profile_handler(callback: CallbackQuery, state: FSMContext):
     message = callback.message
     if not isinstance(message, Message):
