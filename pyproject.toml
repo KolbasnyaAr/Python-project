@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sport-diary"
+version = "1.0.0"
+description = "Telegram-бот для ведения дневника и анализа тренировок"
+requires-python = ">=3.13"
+
+dependencies = [
+    "aiogram",
+    "asyncpg",
+    "python-dotenv",
+    "matplotlib",
+    "openai",
+    "pandas"
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "mypy",
+    "pandas-stubs",
+    "asyncpg-stubs"
+]
+
+[tool.setuptools]
+py-modules = [
+    "ai_service",
+    "analytics",
+    "bot",
+    "charts",
+    "config",
+    "database",
+    "exceptions",
+    "keyboards",
+    "metrics",
+    "states"
+]
+
+packages = ["materials"]
+
+[tool.setuptools.package-data]
+materials = ["*.pdf"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

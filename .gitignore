@@ -5,3 +5,7 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 sport_diary.zip
+build/
+dist/
+*.egg-info/
+*.zip

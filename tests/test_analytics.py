@@ -86,3 +86,32 @@ def test_calculate_overall_statistics(history):
 def test_insufficient_training_data():
     with pytest.raises(InsufficientTrainingDataError):
         calculate_daily_volume([])
+
+
+def test_average_rpe(history):
+    history[0]["rpe"] = 8
+    history[1]["rpe"] = 8
+    history[2]["rpe"] = 6
+
+    result = calculate_overall_statistics(history)
+
+    assert result["average_rpe"] == 7.0
+    assert result["rated_workouts"] == 2
+
+
+def test_average_rpe_without_ratings(history):
+    result = calculate_overall_statistics(history)
+
+    assert result["average_rpe"] is None
+    assert result["rated_workouts"] == 0
+
+
+def test_rpe_with_unrated_workout(history):
+    history[0]["rpe"] = 8
+    history[1]["rpe"] = 8
+    history[2]["rpe"] = None
+
+    result = calculate_overall_statistics(history)
+
+    assert result["average_rpe"] == 8.0
+    assert result["rated_workouts"] == 1
